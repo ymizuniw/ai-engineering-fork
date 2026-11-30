@@ -16,7 +16,7 @@ import sqlite_vec
 
 from app.config import (
     EMBEDDING_DIMENSIONS, EMBEDDING_MAX_TOKENS, EMBEDDING_MODEL,
-    RAG_DB, RAG_DOCUMENT_IDS, RAG_SOURCE, RAG_TOP_K, RAG_TREE, get_api_key,
+    RAG_DB, RAG_DOCUMENT_IDS, RAG_NEIGHBORS, RAG_SOURCE, RAG_TOP_K, RAG_TREE, get_api_key,
     RAG_GRAPH, GRAPH_START_K, GRAPH_HOPS, GRAPH_MAX_RESULTS,
 )
 
@@ -138,6 +138,41 @@ def search(query: str) -> list[dict]:
         return [dict(row) for row in rows]
 
 
+def add_neighbors(hits: list[dict], pages: list[dict], width: int) -> list[dict]:
+    """検索結果の各ページに、同じ資料の前後width枚のページを付ける。
+
+    pagesはload_pages()の並び（資料内のページ順）を使う。同じページは1回だけ返す。
+    検索で当たったページは role="hit"、追加したページは role="neighbor" と neighbor_of を持つ。
+    """
+    order = {page["page_id"]: i for i, page in enumerate(pages)}
+    hit_ids = {hit["page_id"] for hit in hits}
+    seen, results = set(), []
+    for hit in hits:
+        if hit["page_id"] in seen:
+            continue
+        seen.add(hit["page_id"])
+        results.append({**hit, "role": "hit"})
+        index = order.get(hit["page_id"])
+        if index is None:
+            continue
+        document_id = pages[index]["document_id"]
+        for offset in [*range(-width, 0), *range(1, width + 1)]:
+            j = index + offset
+            if not 0 <= j < len(pages):
+                continue
+            page = pages[j]
+            if page["document_id"] != document_id or page["page_id"] in hit_ids | seen:
+                continue
+            seen.add(page["page_id"])
+            results.append({**page, "role": "neighbor", "neighbor_of": hit["page_id"]})
+    return results
+
+
+def search_with_neighbors(query: str, width: int = 1) -> list[dict]:
+    """ベクトル検索の結果に、前後width枚のページの本文と引用情報を付けて返す。"""
+    return add_neighbors(search(query), load_pages(RAG_SOURCE), width)
+
+
 def search_graph(query: str) -> dict:
     """ベクトル検索を入口に、前後ページと共通用語で候補を広げる。"""
     pages = {page["page_id"]: page for page in load_pages(RAG_SOURCE)}
@@ -201,9 +236,12 @@ def run_full_context(agent, question: str, model, instructions: str, prompt_temp
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="エージェントを使わず、講義資料の検索だけを実行する")
     parser.add_argument("query", help="調べたい内容")
+    parser.add_argument("--neighbors", action="store_true", help="前後ページも表示する（RAG_NEIGHBORS枚、0なら1枚）")
     args = parser.parse_args()
-    for i, result in enumerate(search(args.query), 1):
-        print(f"\n{'=' * 60}\n検索結果 {i}\n{'=' * 60}")
+    results = search_with_neighbors(args.query, max(RAG_NEIGHBORS, 1)) if args.neighbors else search(args.query)
+    for i, result in enumerate(results, 1):
+        role = f"（{result['neighbor_of']} の前後ページ）" if result.get("role") == "neighbor" else ""
+        print(f"\n{'=' * 60}\n検索結果 {i}{role}\n{'=' * 60}")
         print(f"講義: {result['document_title']}")
         print(f"章: {result['section']}")
         print(f"タイトル: {result['title']}")
