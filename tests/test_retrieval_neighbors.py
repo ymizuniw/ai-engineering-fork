@@ -50,3 +50,17 @@ def test_tool_uses_neighbors_when_enabled(monkeypatch):
     monkeypatch.setattr(retrieval, "load_pages", lambda *_: PAGES)
     results = json.loads(tools.search_materials("質問"))["results"]
     assert [r["page_id"] for r in results] == ["lec02-main-p002", "lec02-main-p001", "lec02-main-p003"]
+
+
+def test_duplicate_hits_and_unknown_page():
+    unknown = {"page_id": "other-p001", "document_id": "other", "page": 1}
+    results = retrieval.add_neighbors([PAGES[0], PAGES[0], unknown], PAGES, width=1)
+    assert _ids(results) == [("lec01-main-p001", "hit"), ("lec01-main-p002", "neighbor"),
+                             ("other-p001", "hit")]
+
+
+def test_tool_uses_plain_search_when_disabled(monkeypatch):
+    monkeypatch.setattr("app.config.RAG_NEIGHBORS", 0)
+    monkeypatch.setattr(retrieval, "search", lambda *_: [PAGES[4]])
+    results = json.loads(tools.search_materials("質問"))["results"]
+    assert results == [PAGES[4]]
